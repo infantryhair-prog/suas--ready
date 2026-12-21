@@ -1,0 +1,274 @@
+// sUAS Ready: data model and currency engine. No DOM here, so it can be tested in Node.
+(function (root) {
+  const STATUS_ORDER = ['LAPSED', 'OVERDUE', 'DUE SOON', 'CURRENT', 'NOT STARTED', 'NOT REQUIRED'];
+
+  const DEFAULT_SETTINGS = {
+    unit: 'D Co (MPC) 3/278th CR',
+    simDays: 60,
+    liveDays: 90,
+    lapseDays: 180,
+    dueSoonDays: 14,
+    platforms: ['RQ-28C', 'RQ-28B', 'C100'],
+    sections: ['Assault PLT', 'Scout PLT', 'Mortar PLT', 'EW PLT', 'Maintenance/HQ PLT'],
+  };
+
+  const LISTS = {
+    buq: ['Not Started', 'In Progress', 'Recycled', 'Qualified', 'Not Required'],
+    lic: ['Not Started', 'In Progress', 'Recycled', 'Licensed', 'Not Required'],
+    cert: ['Not Certified', 'In Training', 'Certified'],
+    gun: ['Not Started', 'In Progress', 'Recycle', 'Complete', 'Not Required'],
+    eventType: ['Simulator', 'Live Flight'],
+    ranks: ['PV1', 'PV2', 'PFC', 'SPC', 'CPL', 'SGT', 'SSG', 'SFC', 'MSG', '1SG', 'WO1', 'CW2', '2LT', '1LT', 'CPT'],
+  };
+
+  // Dates are stored as local calendar days, 'YYYY-MM-DD'.
+  function dayNum(s) {
+    if (!s) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return null;
+    return Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000);
+  }
+  function fromDayNum(n) {
+    const d = new Date(n * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+  function todayStr(now) {
+    const d = now || new Date();
+    const p = (x) => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function addDays(s, n) { return fromDayNum(dayNum(s) + n); }
+
+  function blankOperator(id, roster) {
+    return {
+      id, roster: roster || '', rank: '', section: '',
+      buq: 'Not Started', ilt: 'Not Started', iltDate: '',
+      mission: 'Not Started', missionDate: '', cid: '',
+      certs: {}, gunnery: Array.from({ length: 6 }, () => ({ status: 'Not Started', date: '' })),
+      notes: '',
+    };
+  }
+
+  // Mirrors the spreadsheet's Platform Currency formulas.
+  function platformCurrency(op, platform, log, settings, today) {
+    const cert = (op.certs && op.certs[platform]) || { status: 'Not Certified', date: '' };
+    const t = dayNum(today);
+    const out = { platform, certStatus: cert.status, certDate: cert.date || '', lastSim: '', lastLive: '',
+      simDue: '', liveDue: '', daysSim: null, daysLive: null, daysAny: null, status: '', next: '', daysToNext: null };
+    for (const e of log) {
+      if (e.opId !== op.id || e.platform !== platform || !e.counts) continue;
+      if (e.type === 'Simulator' && (!out.lastSim || e.date > out.lastSim)) out.lastSim = e.date;
+      if (e.type === 'Live Flight' && (!out.lastLive || e.date > out.lastLive)) out.lastLive = e.date;
+    }
+    if (cert.status !== 'Certified') { out.status = 'NOT REQUIRED'; return out; }
+    if (!cert.date) { out.status = 'NOT STARTED'; return out; }
+    const simBase = out.lastSim || cert.date;
+    const liveBase = out.lastLive || cert.date;
+    out.simDue = addDays(simBase, settings.simDays);
+    out.liveDue = addDays(liveBase, settings.liveDays);
+    out.daysSim = t - dayNum(simBase);
+    out.daysLive = t - dayNum(liveBase);
+    out.daysAny = t - Math.max(dayNum(cert.date), dayNum(out.lastSim) ?? -Infinity, dayNum(out.lastLive) ?? -Infinity);
+    if (out.daysAny > settings.lapseDays) out.status = 'LAPSED';
+    else if (out.daysSim > settings.simDays || out.daysLive > settings.liveDays) out.status = 'OVERDUE';
+    else if (out.daysSim >= settings.simDays - settings.dueSoonDays || out.daysLive >= settings.liveDays - settings.dueSoonDays) out.status = 'DUE SOON';
+    else out.status = 'CURRENT';
+    out.next = out.simDue < out.liveDue ? out.simDue : out.liveDue;
+    out.nextKind = out.simDue < out.liveDue ? 'Simulator' : 'Live Flight';
+    out.daysToNext = dayNum(out.next) - t;
+    return out;
+  }
+
+  // Worst status across certified platforms, as in the Operator Tracker sheet.
+  function operatorStatus(platRows) {
+    for (const s of ['LAPSED', 'OVERDUE', 'DUE SOON', 'CURRENT']) if (platRows.some((r) => r.status === s)) return s;
+    return 'NOT STARTED';
+  }
+
+  function gunnerySummary(op) {
+    const g = op.gunnery || [];
+    const req = g.filter((x) => x.status !== 'Not Required');
+    const done = req.filter((x) => x.status === 'Complete').length;
+    let status = 'Not Started';
+    if (!req.length) status = 'Not Required';
+    else if (done === req.length) status = 'Complete';
+    else if (g.some((x) => x.status === 'Recycle')) status = 'Recycle';
+    else if (done || g.some((x) => x.status === 'In Progress')) status = 'In Progress';
+    const dates = g.map((x) => x.date).filter(Boolean).sort();
+    return { done, required: req.length, pct: req.length ? done / req.length : null, status, last: dates[dates.length - 1] || '' };
+  }
+
+  function evaluate(state, today) {
+    const s = state.settings;
+    return state.operators.map((op) => {
+      const plats = s.platforms.map((p) => platformCurrency(op, p, state.log, s, today));
+      return {
+        op, plats, status: operatorStatus(plats), gunnery: gunnerySummary(op),
+        certified: plats.filter((r) => r.certStatus === 'Certified').map((r) => r.platform),
+      };
+    });
+  }
+
+  function summarize(rows, settings) {
+    const count = (f) => rows.filter(f).length;
+    const byStatus = {};
+    for (const st of STATUS_ORDER) byStatus[st] = count((r) => r.status === st);
+    const sections = settings.sections.concat(['Unassigned']).map((name) => {
+      const rs = rows.filter((r) => (r.op.section || 'Unassigned') === name);
+      return {
+        name, total: rs.length,
+        buq: rs.filter((r) => r.op.buq === 'Qualified').length,
+        ilt: rs.filter((r) => r.op.ilt === 'Licensed').length,
+        mission: rs.filter((r) => r.op.mission === 'Licensed').length,
+        current: rs.filter((r) => r.status === 'CURRENT' || r.status === 'DUE SOON').length,
+        gunnery: rs.filter((r) => r.gunnery.status === 'Complete').length,
+      };
+    }).filter((x) => x.total || x.name !== 'Unassigned');
+    const platforms = settings.platforms.map((p) => {
+      const ps = rows.map((r) => r.plats.find((x) => x.platform === p)).filter((x) => x && x.certStatus === 'Certified');
+      return { platform: p, certified: ps.length, current: ps.filter((x) => x.status === 'CURRENT' || x.status === 'DUE SOON').length };
+    });
+    const certifiedOps = rows.filter((r) => r.certified.length);
+    return {
+      total: rows.length, byStatus, sections, platforms,
+      certifiedOps: certifiedOps.length,
+      flyable: certifiedOps.filter((r) => r.status === 'CURRENT' || r.status === 'DUE SOON').length,
+      buq: count((r) => r.op.buq === 'Qualified'),
+      ilt: count((r) => r.op.ilt === 'Licensed'),
+      mission: count((r) => r.op.mission === 'Licensed'),
+      gunnery: count((r) => r.gunnery.status === 'Complete'),
+    };
+  }
+
+  // Everything that needs action, soonest first.
+  function actionList(rows, horizonDays) {
+    const items = [];
+    for (const r of rows) for (const p of r.plats) {
+      if (!p.next) continue;
+      if (p.status === 'LAPSED' || p.status === 'OVERDUE' || p.daysToNext <= horizonDays) items.push({ row: r, plat: p });
+    }
+    return items.sort((a, b) => a.plat.daysToNext - b.plat.daysToNext);
+  }
+
+  function migrate(data) {
+    const st = data && typeof data === 'object' ? data : {};
+    st.version = 1;
+    st.settings = Object.assign({}, DEFAULT_SETTINGS, st.settings || {});
+    st.operators = Array.isArray(st.operators) ? st.operators : [];
+    st.log = Array.isArray(st.log) ? st.log : [];
+    st.nextId = st.nextId || 1 + Math.max(0, ...st.operators.map((o) => o.id || 0), ...st.log.map((e) => e.id || 0));
+    for (const o of st.operators) {
+      const b = blankOperator(o.id, o.roster);
+      for (const k of Object.keys(b)) if (o[k] === undefined) o[k] = b[k];
+    }
+    return st;
+  }
+
+  // Sample unit: roster numbers only, no names.
+  function sampleState(today) {
+    const st = migrate({});
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const pick = (a) => a[Math.floor(rnd() * a.length)];
+    const ranks = ['SPC', 'SPC', 'SGT', 'SGT', 'PFC', 'SSG', 'CPL', 'SFC', '1LT'];
+    for (let i = 0; i < 28; i++) {
+      const op = blankOperator(st.nextId++, 'D-' + String(101 + i));
+      op.rank = pick(ranks);
+      op.section = st.settings.sections[i % 5];
+      const trained = i < 22;
+      op.buq = trained ? 'Qualified' : pick(['Not Started', 'In Progress']);
+      op.ilt = trained && rnd() < 0.35 ? 'Licensed' : 'Not Started';
+      if (op.ilt === 'Licensed') op.iltDate = addDays(today, -Math.floor(200 + rnd() * 300));
+      op.mission = trained ? (rnd() < 0.85 ? 'Licensed' : 'In Progress') : 'Not Started';
+      if (op.mission === 'Licensed') { op.missionDate = addDays(today, -Math.floor(150 + rnd() * 300)); op.cid = String(80 + Math.floor(rnd() * 20)); }
+      for (const p of st.settings.platforms) {
+        const c = trained && (p === 'RQ-28C' || rnd() < 0.45);
+        op.certs[p] = c ? { status: 'Certified', date: addDays(today, -Math.floor(120 + rnd() * 250)) } : { status: rnd() < 0.2 && trained ? 'In Training' : 'Not Certified', date: '' };
+      }
+      const g = trained ? Math.floor(rnd() * 7) : 0;
+      op.gunnery = op.gunnery.map((x, k) => (k < g ? { status: 'Complete', date: addDays(today, -Math.floor(20 + rnd() * 200)) } : { status: k === g && g ? 'In Progress' : 'Not Started', date: '' }));
+      st.operators.push(op);
+    }
+    // Flight log: activity spread so the dashboard shows every status.
+    const evals = ['MT D-101', 'ILT D-104', 'ILT D-109'];
+    st.operators.forEach((op, i) => {
+      for (const p of st.settings.platforms) {
+        if (op.certs[p].status !== 'Certified') continue;
+        const profile = i % 7; // 0-2 current, 3 due soon, 4 overdue, 5 lapsed, 6 current
+        const ages = [[12, 30], [25, 50], [5, 70], [50, 80], [75, 95], [190, 200], [20, 40]][profile];
+        if (profile === 5) continue; // no activity since cert: lapsed if cert older than 180
+        st.log.push({ id: st.nextId++, date: addDays(today, -ages[0]), opId: op.id, platform: p, type: 'Simulator', minutes: 45, evaluator: pick(evals), counts: true, notes: '' });
+        st.log.push({ id: st.nextId++, date: addDays(today, -ages[1]), opId: op.id, platform: p, type: 'Live Flight', minutes: 60, evaluator: pick(evals), counts: true, notes: pick(['Range 4 ISR lane', 'Night recon lane', 'Route recon', '']) });
+        if (rnd() < 0.3) st.log.push({ id: st.nextId++, date: addDays(today, -Math.floor(rnd() * 20)), opId: op.id, platform: p, type: 'Simulator', minutes: 20, evaluator: '', counts: false, notes: 'Familiarization, not evaluated' });
+      }
+    });
+    st.log.sort((a, b) => (a.date < b.date ? 1 : -1));
+    st.sample = true;
+    return st;
+  }
+
+  function csvCell(v) {
+    const s = v == null ? '' : String(v);
+    // Guard against spreadsheet formula injection, then quote.
+    const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    return /[",\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
+  }
+
+  function statusCsv(rows, settings) {
+    const head = ['Roster #', 'Rank', 'Section', 'BUQ', 'ILT', 'ILT Date', 'Mission Cert', 'CID %', 'Mission Cert Date', 'Platforms Certified', 'Proficiency Status', 'Gunnery'];
+    for (const p of settings.platforms) head.push(p + ' Status', p + ' Last Sim', p + ' Last Live', p + ' Next Due');
+    const lines = [head];
+    for (const r of rows) {
+      const o = r.op;
+      const line = [o.roster, o.rank, o.section, o.buq, o.ilt, o.iltDate, o.mission, o.cid, o.missionDate, r.certified.join(', '),
+        r.status === 'LAPSED' ? 'LAPSED - LOSS OF MISSION CERT' : r.status, r.gunnery.status];
+      for (const p of r.plats) line.push(p.status, p.lastSim, p.lastLive, p.next);
+      lines.push(line);
+    }
+    return lines.map((l) => l.map(csvCell).join(',')).join('\n');
+  }
+
+  function logCsv(state) {
+    const byId = new Map(state.operators.map((o) => [o.id, o]));
+    const lines = [['Event Date', 'Roster #', 'Rank', 'Section', 'Platform', 'Event Type', 'Duration (min)', 'Evaluator / Trainer', 'Counts for Proficiency?', 'Notes']];
+    for (const e of state.log) {
+      const o = byId.get(e.opId) || {};
+      lines.push([e.date, o.roster, o.rank, o.section, e.platform, e.type, e.minutes, e.evaluator, e.counts ? 'Yes' : 'No', e.notes]);
+    }
+    return lines.map((l) => l.map(csvCell).join(',')).join('\n');
+  }
+
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter((r) => r.some((x) => x.trim()));
+  }
+
+  // Roster import: columns Roster #, Rank, Section (header row optional).
+  function importRoster(state, text) {
+    const rows = parseCsv(text);
+    if (rows.length && /roster|rank|section/i.test(rows[0].join(' '))) rows.shift();
+    let added = 0, updated = 0;
+    for (const r of rows) {
+      const roster = (r[0] || '').trim(); if (!roster) continue;
+      let op = state.operators.find((o) => o.roster.toLowerCase() === roster.toLowerCase());
+      if (!op) { op = blankOperator(state.nextId++, roster); state.operators.push(op); added++; } else updated++;
+      if (r[1] && r[1].trim()) op.rank = r[1].trim().toUpperCase();
+      if (r[2] && r[2].trim()) op.section = r[2].trim();
+    }
+    return { added, updated };
+  }
+
+  const api = { STATUS_ORDER, DEFAULT_SETTINGS, LISTS, dayNum, todayStr, addDays, blankOperator, platformCurrency,
+    operatorStatus, gunnerySummary, evaluate, summarize, actionList, migrate, sampleState, statusCsv, logCsv, parseCsv, importRoster, csvCell };
+  if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
+})(this);

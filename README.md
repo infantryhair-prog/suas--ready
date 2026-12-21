@@ -1,1 +1,18 @@
-# suas--ready
+# sUAS Ready
+
+Offline phone app (installable web app) for sUAS operator readiness: roster by number, BUQ / ILT / mission cert, per-platform sim and live currency, gunnery tables I-VI, and a leader readiness dashboard.
+
+- Data lives only on the phone (browser storage). Use Rules & data > Save backup file to move or keep it.
+- Currency rules default to the D Co tracker: sim 60 days, live 90, lapse 180, due-soon 14. Change them under Rules & data.
+- Only log entries marked "counts for proficiency" reset the clocks.
+- Use roster numbers or code names. Don't enter names or IDs.
+
+## Host it
+Any static HTTPS host works (GitHub Pages, Netlify). Upload every file in this folder. Open the link on a phone, then:
+- iPhone: Safari > Share > Add to Home Screen.
+- Android: Chrome > menu > Install app.
+
+When you change any file, bump VERSION in sw.js so phones pick up the update.
+
+## Files
+index.html (layout and styles), app.js (screens), core.js (currency engine, testable in Node), sw.js (offline cache), manifest.webmanifest and icons.
