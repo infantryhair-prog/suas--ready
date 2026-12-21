@@ -15,17 +15,25 @@ const COLORS = { CURRENT: 'var(--ok)', 'DUE SOON': 'var(--soon)', OVERDUE: 'var(
 const LABEL = { CURRENT: 'Current', 'DUE SOON': 'Due soon', OVERDUE: 'Overdue', LAPSED: 'Lapsed', 'NOT STARTED': 'Not started', 'NOT REQUIRED': 'Not certified' };
 
 let state;
-let ui = { tab: 'dash', opId: null, q: '', sec: '', st: '', logOp: '', logType: 'Simulator' };
+let ui = { tab: 'dash', opId: null, q: '', sec: '', st: '', logOp: '', logType: 'Simulator', logPlat: '', logDate: '', logEval: '', logCounts: 'yes' };
 
 function load() {
   let raw = null;
   try { raw = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { raw = null; }
   state = raw ? C.migrate(raw) : C.sampleState(today());
-  try { const u = JSON.parse(localStorage.getItem(KEY + '.ui') || 'null'); if (u) ui = Object.assign(ui, u, { opId: null }); } catch (e) {}
+  try { const u = JSON.parse(localStorage.getItem(KEY + '.ui') || 'null'); if (u) ui = Object.assign(ui, u, { opId: null, logDate: '' }); } catch (e) {}
 }
 function save() {
+  state.lastEdit = new Date().toISOString();
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('Could not save on this device. Export a backup now.'); }
 }
+// Keep one safety copy before anything replaces or erases the data, so it can be undone.
+function snapshot(label) {
+  try { localStorage.setItem(KEY + '.prev', JSON.stringify({ label, at: today(), state })); } catch (e) {}
+}
+function prevCopy() { try { return JSON.parse(localStorage.getItem(KEY + '.prev') || 'null'); } catch (e) { return null; } }
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function saveUi() { try { localStorage.setItem(KEY + '.ui', JSON.stringify(ui)); } catch (e) {} }
 
 function toast(msg) {
@@ -59,15 +67,21 @@ function viewDash() {
   const counts = order.map((k) => [k, certified.filter((r) => r.status === k).length]);
   const tot = certified.length || 1;
   const acts = C.actionList(rs, 30);
+  const lastLog = state.log.reduce((m, e) => (e.date > m && e.date <= today() ? e.date : m), '');
+  const backupAge = state.lastBackup ? C.dayNum(today()) - C.dayNum(state.lastBackup) : null;
+  const needBackup = !state.sample && state.operators.length && (!state.lastBackup || (backupAge >= 7 && (state.lastEdit || '').slice(0, 10) > state.lastBackup));
   return `
+  ${!standalone() && isIOS() ? `<p class="note noprint">On iPhone, add this app to your Home Screen (Share, then Add to Home Screen). Safari can erase data saved by a website that hasn't been opened in 7 days; the Home Screen app keeps it.</p>` : ''}
+  ${needBackup ? `<p class="note noprint">${state.lastBackup ? `Last backup was ${backupAge} days ago and data has changed since.` : 'No backup saved yet.'} This phone holds the only copy. <button class="link" id="goBackup">Save a backup</button></p>` : ''}
   ${state.sample ? `<p class="note">You're looking at sample data (roster numbers D-101 to D-128, made-up name codes). Clear it under Rules &amp; data when you're ready to enter your own.</p>` : ''}
-  <h2>${s.flyable} of ${s.certifiedOps} certified operators can fly today</h2>
+  <h2>${s.flyable} of ${s.certifiedOps} certified operators are current</h2>
+  <p class="small mute" style="margin:-6px 0 12px">Proficiency currency only. It doesn't check aircraft, batteries, airspace or the commander's approval to fly.</p>
   <div class="hero">
     <div class="panel">
       <div class="big">${pct}%<span> current</span></div>
       <div class="bar">${counts.map(([k, n]) => n ? `<i style="width:${(n / tot) * 100}%;background:${COLORS[k]}" title="${LABEL[k]}"></i>` : '').join('')}</div>
       <div class="legend">${counts.map(([k, n]) => `<span><i class="dot" style="background:${COLORS[k]}"></i>${LABEL[k]} <b>${n}</b></span>`).join('')}</div>
-      <p class="small mute" style="margin:10px 0 0">Current means every certified platform is inside ${st.simDays} days sim and ${st.liveDays} days live. Due soon still counts as able to fly.</p>
+      <p class="small mute" style="margin:10px 0 0">Current means every certified platform is inside ${st.simDays} days sim and ${st.liveDays} days live. Due soon still counts as current.</p>
     </div>
     <div class="panel">
       <h3 style="margin-top:0">Needs action in the next 30 days</h3>
@@ -79,19 +93,20 @@ function viewDash() {
     </div>
   </div>
   <div class="tiles">
-    ${[['Operators', s.total], ['BUQ qualified', s.buq], ['ILT licensed', s.ilt], ['Mission licensed', s.mission], ['Gunnery complete', s.gunnery]]
-      .map(([k, v]) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`).join('')}
+    ${[['Operators', s.total], ['BUQ qualified', s.buq], ['ILT licensed', s.ilt], ['Mission licensed', s.mission, s.missionLapsed ? `${s.missionLapsed} more lapsed (180-day rule)` : ''], ['Unit gunnery complete', s.gunnery]]
+      .map(([k, v, sub]) => `<div class="tile"><b>${v}</b><span>${k}</span>${sub ? `<span class="sub">${sub}</span>` : ''}</div>`).join('')}
   </div>
   <h3>By section</h3>
-  <div class="panel scroll" style="padding:4px 10px"><table><thead><tr><th>Section</th><th class="n">Ops</th><th class="n">BUQ</th><th class="n">ILT</th><th class="n">Msn</th><th class="n">Fly</th><th class="n">Gun</th></tr></thead><tbody>
-    ${s.sections.map((x) => `<tr><td data-l="Section"><b>${esc(x.name)}</b></td><td class="n" data-l="Operators">${x.total}</td><td class="n" data-l="BUQ">${x.buq}</td><td class="n" data-l="ILT">${x.ilt}</td><td class="n" data-l="Mission">${x.mission}</td><td class="n" data-l="Can fly">${x.current}</td><td class="n" data-l="Gunnery">${x.gunnery}</td></tr>`).join('')}
+  <div class="panel scroll" style="padding:4px 10px"><table><thead><tr><th>Section</th><th class="n">Ops</th><th class="n">BUQ</th><th class="n">ILT</th><th class="n">Msn</th><th class="n">Cur</th><th class="n">Gun</th></tr></thead><tbody>
+    ${s.sections.map((x) => `<tr><td data-l="Section"><b>${esc(x.name)}</b></td><td class="n" data-l="Operators">${x.total}</td><td class="n" data-l="BUQ">${x.buq}</td><td class="n" data-l="ILT">${x.ilt}</td><td class="n" data-l="Mission">${x.mission}</td><td class="n" data-l="Current">${x.current}</td><td class="n" data-l="Gunnery">${x.gunnery}</td></tr>`).join('')}
   </tbody></table></div>
   <h3>By platform</h3>
   <div class="panel">${s.platforms.map((p) => `
     <div style="margin:6px 0 12px"><div style="display:flex;justify-content:space-between"><b>${esc(p.platform)}</b><span class="mute small">${p.current} of ${p.certified} certified are current</span></div>
     <div class="meter"><i style="width:${p.certified ? (p.current / p.certified) * 100 : 0}%;background:var(--ok)"></i></div></div>`).join('')}
   </div>
-  <p class="small mute">Rules in use: sim every ${st.simDays} days, live every ${st.liveDays} days, mission cert lapses at ${st.lapseDays} days with no qualifying event, warning ${st.dueSoonDays} days out. Updated ${fmt(today())}.</p>`;
+  <p class="small mute">Rules in use: sim every ${st.simDays} days, live every ${st.liveDays} days, mission cert lapses at ${st.lapseDays} days with no qualifying event, warning ${st.dueSoonDays} days out. As of ${fmt(today())}. Latest flight logged: ${lastLog ? fmt(lastLog) : 'none'}. Last backup: ${state.lastBackup ? fmt(state.lastBackup) : 'none'}.</p>
+  <div class="btns noprint"><button class="btn ghost" id="printDash">Print this page</button></div>`;
 }
 
 /* ---------- Roster ---------- */
@@ -129,13 +144,14 @@ function viewOp() {
   const o = r.op, st = state.settings;
   const evs = state.log.filter((e) => e.opId === o.id).sort((a, b) => (a.date < b.date ? 1 : -1));
   const quals = [['BUQ', o.buq, ''], ['ILT', o.ilt, o.iltDate], ['Mission cert', o.mission, o.missionDate], ['CID test', o.cid ? o.cid + '%' : '—', '']];
+  const misLapsed = o.mission === 'Licensed' && !r.missionActive;
   return `
   <button class="back" id="backRoster">‹ Roster</button>
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h2 style="margin:0;flex:1">${esc(opLabel(o))}</h2>${chip(r.status, r.status === 'LAPSED' ? 'Lapsed: loss of mission cert' : LABEL[r.status])}</div>
   <p class="mute" style="margin:4px 0 12px">${esc(o.section || 'Unassigned')}${o.notes ? ' · ' + esc(o.notes) : ''}</p>
   <div class="panel">
     <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">Qualifications</h3><button class="btn ghost" id="editOp">Edit</button></div>
-    <table><tbody>${quals.map(([k, v, d]) => `<tr><td>${k}</td><td>${/—|%/.test(v) ? esc(v) : chip(v)}</td><td class="n mute">${d ? fmt(d) : ''}</td></tr>`).join('')}</tbody></table>
+    <table><tbody>${quals.map(([k, v, d]) => `<tr><td>${k}</td><td>${/—|%/.test(v) ? esc(v) : k === 'Mission cert' && misLapsed ? chip('LAPSED', 'Licensed, lapsed by 180-day rule') : chip(v)}</td><td class="n mute">${d ? fmt(d) : ''}</td></tr>`).join('')}</tbody></table>
   </div>
   <div class="panel"><h3 style="margin:0">Platform currency</h3>
   ${r.plats.map((p) => {
@@ -149,9 +165,9 @@ function viewOp() {
         <div><span>Live · last ${fmt(p.lastLive)}</span><b>Due ${fmt(p.liveDue)}</b><span>${p.daysLive} of ${st.liveDays} days</span>${meter(p.daysLive, st.liveDays)}</div></div>` : ''}
     </div>`;
   }).join('')}</div>
-  <div class="panel"><h3 style="margin:0 0 8px">Gunnery tables I–VI ${chip(r.gunnery.status)}</h3>
+  <div class="panel"><h3 style="margin:0 0 8px">Unit gunnery tables I–VI ${chip(r.gunnery.status)}</h3>
     <div class="gun">${o.gunnery.map((g, i) => `<button data-gun="${i}" class="${cls(g.status)}">Table ${['I','II','III','IV','V','VI'][i]}<small>${esc(g.status)}</small><small>${g.date ? fmt(g.date) : ''}</small></button>`).join('')}</div>
-    <p class="small mute" style="margin:8px 0 0">${r.gunnery.done} of ${r.gunnery.required} required tables complete. Tap a table to update it.</p>
+    <p class="small mute" style="margin:8px 0 0">${r.gunnery.done} of ${r.gunnery.required} required tables complete. Tap a table to update it. These are the unit's tables from the tracker, not a published Army sUAS gunnery standard.</p>
   </div>
   <div class="panel"><div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">Flight log</h3><button class="btn" id="logThis">Log event</button></div>
     ${evs.length ? `<div class="list">${evs.map((e) => `<div class="item" style="cursor:default"><div class="who"><b>${fmt(e.date)} · ${esc(e.platform)} ${esc(e.type)}</b><div>${e.minutes ? esc(e.minutes) + ' min · ' : ''}${esc(e.evaluator || 'No evaluator')}${e.notes ? ' · ' + esc(e.notes) : ''}</div></div><span class="chip ${e.counts ? 's-CURRENT' : 's-NOT-REQUIRED'}">${e.counts ? 'Counts' : 'Does not count'}</span></div>`).join('')}</div>` : `<p class="empty">No events logged yet.</p>`}
@@ -168,7 +184,7 @@ function editOpSheet(o) {
     <div class="grid2"><div><label for="fRoster">Roster #</label><input id="fRoster" required value="${esc(o.roster)}" autocomplete="off"></div>
     <div><label for="fNick">Name code (first 3 of last name)</label><input id="fNick" value="${esc(o.nick)}" autocomplete="off" autocapitalize="characters" maxlength="3" pattern="[A-Za-z]{3}" title="3 letters" style="text-transform:uppercase"></div></div>
     <div class="grid2">
-    <div><label for="fRank">Rank</label><select id="fRank"><option value=""></option>${opts(C.LISTS.ranks, o.rank)}</select></div>
+    <div><label for="fRank">Rank</label><select id="fRank"><option value=""></option>${opts(o.rank && !C.LISTS.ranks.includes(o.rank) ? [o.rank].concat(C.LISTS.ranks) : C.LISTS.ranks, o.rank)}</select></div>
     <div><label for="fSection">Section</label><select id="fSection"><option value="">Unassigned</option>${opts(st.sections, o.section)}</select></div></div>
     <div class="grid2"><div><label for="fBuq">BUQ</label><select id="fBuq">${opts(C.LISTS.buq, o.buq)}</select></div><div><label for="fCid">CID test %</label><input id="fCid" inputmode="numeric" value="${esc(o.cid)}"></div></div>
     <div class="grid2"><div><label for="fIlt">ILT</label><select id="fIlt">${opts(C.LISTS.lic, o.ilt)}</select></div><div><label for="fIltDate">ILT date</label><input id="fIltDate" type="date" value="${esc(o.iltDate)}"></div></div>
@@ -209,22 +225,25 @@ function viewLog() {
   const byId = new Map(state.operators.map((o) => [o.id, o]));
   const sel = byId.get(+ui.logOp);
   const certP = sel ? st.platforms.filter((p) => sel.certs[p] && sel.certs[p].status === 'Certified') : [];
+  const plat = st.platforms.includes(ui.logPlat) ? ui.logPlat : certP[0] || st.platforms[0];
+  const evals = state.operators.filter((o) => o.ilt === 'Licensed').map(opLabel).sort();
   return `
   <h2>Log a flight</h2>
   <form class="panel" id="logForm">
     <label for="lOp">Operator</label>
     <select id="lOp" required><option value="">Choose operator</option>${ops.map((o) => `<option value="${o.id}"${String(o.id) === String(ui.logOp) ? ' selected' : ''}>${esc(opLabel(o))}</option>`).join('')}</select>
-    <div class="grid2"><div><label for="lPlat">Platform</label><select id="lPlat">${opts(st.platforms, certP[0])}</select></div>
-    <div><label for="lDate">Date</label><input id="lDate" type="date" required value="${today()}" max="${today()}"></div></div>
+    <div class="grid2"><div><label for="lPlat">Platform</label><select id="lPlat">${opts(st.platforms, plat)}</select></div>
+    <div><label for="lDate">Date</label><input id="lDate" type="date" required value="${esc(ui.logDate || today())}" max="${today()}"></div></div>
     <label>Event type</label>
     <div class="seg" role="group" aria-label="Event type">${C.LISTS.eventType.map((t) => `<button type="button" data-type="${t}" aria-pressed="${ui.logType === t}">${t}</button>`).join('')}</div>
     <div class="grid2"><div><label for="lMin">Duration (min)</label><input id="lMin" type="number" inputmode="numeric" min="0" step="5"></div>
-    <div><label for="lEval">Evaluator / trainer</label><input id="lEval" placeholder="e.g. ILT D-104" autocomplete="off"></div></div>
+    <div><label for="lEval">Evaluator / trainer</label><input id="lEval" placeholder="e.g. ILT D-104" autocomplete="off" list="evalList" value="${esc(ui.logEval)}"><datalist id="evalList">${evals.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div></div>
     <label for="lCounts">Counts for proficiency?</label>
-    <select id="lCounts"><option value="yes">Yes, resets the currency clock</option><option value="no">No, practice only</option></select>
+    <select id="lCounts"><option value="yes"${ui.logCounts === 'yes' ? ' selected' : ''}>Yes, resets the currency clock</option><option value="no"${ui.logCounts === 'no' ? ' selected' : ''}>No, practice only</option></select>
     <label for="lNotes">Mission / event notes</label><input id="lNotes" autocomplete="off">
-    ${sel && !certP.length ? `<p class="small" style="color:var(--lap)">${esc(opLabel(sel))} has no certified platform yet. The event is saved but won't change currency until a cert is entered.</p>` : ''}
+    ${sel && !certP.includes(plat) ? `<p class="small" style="color:var(--lap)">${esc(opLabel(sel))} isn't certified on ${esc(plat)}${certP.length ? ` (certified: ${esc(certP.join(', '))})` : ''}. The event is saved but won't change currency until a ${esc(plat)} cert is entered.</p>` : ''}
     <div class="btns"><button class="btn" type="submit">Save event</button></div>
+    <p class="small mute" style="margin:6px 0 0">After saving, the date, platform, type and evaluator stay filled in so you can log the next operator from the same range day.</p>
   </form>
   <h3>Recent events</h3>
   <div class="panel" style="padding:4px 12px">${recent.length ? `<div class="list">${recent.map((e) => {
@@ -255,7 +274,8 @@ function viewRules() {
   </form>
   <div class="panel">
     <h3 style="margin-top:0">Backup and sharing</h3>
-    <p class="small mute" style="margin:0">Data is stored only on this phone. Nothing is sent anywhere. Save a backup after each training event, and restore it on another phone to hand the tracker over.</p>
+    <p class="small mute" style="margin:0">Data is stored only on this phone. Nothing is sent anywhere. Save a backup after each training event, and restore it on another phone to hand the tracker over.${state.lastBackup ? ` Last backup: ${fmt(state.lastBackup)}.` : ' No backup saved yet.'}</p>
+    <p class="small mute">Backups and CSVs show unit readiness. Handle and send them the way your unit's OPSEC officer directs, not over open chat or personal email.</p>
     <div class="btns"><button class="btn dark" id="exJson">Save backup file</button><button class="btn ghost" id="imJson">Restore backup</button></div>
     <div class="btns"><button class="btn ghost" id="exCsv">Export status CSV</button><button class="btn ghost" id="exLog">Export flight log CSV</button></div>
     <input type="file" id="fileIn" accept=".json,.csv,.xlsx,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
@@ -272,9 +292,10 @@ function viewRules() {
   </div>
   <div class="panel">
     <h3 style="margin-top:0">Start fresh</h3>
+    ${(() => { const p = prevCopy(); return p ? `<p class="small mute" style="margin:0">A safety copy from before the last ${esc(p.label)} (${fmt(p.at)}) is kept on this phone.</p><div class="btns"><button class="btn ghost" id="undoLast">Undo last ${esc(p.label)}</button></div>` : ''; })()}
     <div class="btns"><button class="btn" id="clearAll">${state.sample ? 'Clear sample data' : 'Erase all data'}</button><button class="btn ghost" id="loadSample">Load sample data</button></div>
   </div>
-  <p class="small mute">References: AR 95-23, TC 3-04.62, unit SOP. Check current editions on armypubs.army.mil.</p>`;
+  <p class="small mute">This app is a tracking aid. Official training and qualification records stay in the unit's system of record. References: AR 95-23, TC 3-04.62, unit SOP (see the Pubs tab).</p>`;
 }
 
 function download(name, text, type) {
@@ -299,9 +320,10 @@ async function importTrackerFile(file) {
   const lines = [`${n(r.added, 'new operator', 'new operators')}, ${r.updated} updated`,
     `${n(r.events, 'proficiency log entry', 'proficiency log entries')}${r.duplicates ? ` (${r.duplicates} already here, skipped)` : ''}`,
     `${n(r.gunnery, 'operator', 'operators')} with gunnery progress`];
+  if (r.future) lines.push(`${n(r.future, 'log entry is', 'log entries are')} dated in the future and won't count until that date. Check the spreadsheet for typos`);
   if (r.unmatched) lines.push(`${n(r.unmatched, 'log row', 'log rows')} skipped: name not on the Operator Tracker sheet`);
   const msg = (state.sample ? 'This replaces the sample data. ' : '') + 'Import from the tracker? ' + lines.join('. ') + '.';
-  confirmSheet(msg, 'Import', () => { state = preview; save(); go('roster'); toast(`Imported ${r.added + r.updated} operators`); });
+  confirmSheet(msg, 'Import', () => { snapshot('import'); state = preview; save(); go('roster'); toast(`Imported ${r.added + r.updated} operators`); });
 }
 
 /* ---------- Render & events ---------- */
@@ -320,6 +342,9 @@ const view = $('view');
 view.addEventListener('click', (e) => {
   const t = e.target.closest('button'); if (!t) return;
   if (t.dataset.op) return go('roster', +t.dataset.op);
+  if (t.id === 'printDash') return window.print();
+  if (t.id === 'goBackup') return go('rules');
+  if (t.id === 'undoLast') { const p = prevCopy(); if (!p) return; return confirmSheet(`Put back the data from before the last ${p.label}? What's on the phone now will be lost.`, 'Undo', () => { state = C.migrate(p.state); localStorage.removeItem(KEY + '.prev'); save(); go('dash'); toast('Restored the safety copy'); }); }
   if (t.id === 'moreActs') { ui.st = ''; return go('roster'); }
   if (t.id === 'backRoster') return go('roster');
   if (t.id === 'addOp') return editOpSheet(null);
@@ -333,6 +358,7 @@ view.addEventListener('click', (e) => {
   if (t.dataset.type) { ui.logType = t.dataset.type; view.querySelectorAll('[data-type]').forEach((b) => b.setAttribute('aria-pressed', b === t)); return; }
   if (t.dataset.dellog) return confirmSheet('Delete this log entry?', 'Delete', () => { state.log = state.log.filter((x) => x.id !== +t.dataset.dellog); save(); render(); });
   if (t.id === 'resetRules') { Object.assign(state.settings, { simDays: 60, liveDays: 90, lapseDays: 180, dueSoonDays: 14 }); save(); render(); return toast('D Co defaults restored'); }
+  if (t.id === 'exJson') { state.lastBackup = today(); save(); render(); }
   if (t.id === 'exJson') return download(`suas-ready-backup-${today()}.json`, JSON.stringify(state, null, 1), 'application/json');
   if (t.id === 'exCsv') return download(`suas-status-${today()}.csv`, C.statusCsv(rows(), state.settings), 'text/csv');
   if (t.id === 'exLog') return download(`suas-flight-log-${today()}.csv`, C.logCsv(state), 'text/csv');
@@ -340,9 +366,9 @@ view.addEventListener('click', (e) => {
     fileMode = { imJson: 'backup', imRoster: 'roster', imTracker: 'tracker' }[t.id]; $('fileIn').value = ''; return $('fileIn').click();
   }
   if (t.id === 'clearAll') return confirmSheet(state.sample ? 'Clear the sample data and start with an empty roster?' : 'Erase every operator and log entry on this phone? Save a backup first if you need one.', 'Erase', () => {
-    state = C.migrate({ settings: state.settings }); save(); go('roster'); toast('Cleared');
+    snapshot(state.sample ? 'clear' : 'erase'); state = C.migrate({ settings: state.settings }); save(); go('roster'); toast('Cleared');
   });
-  if (t.id === 'loadSample') return confirmSheet('Replace everything on this phone with sample data?', 'Load sample', () => { state = C.sampleState(today()); save(); go('dash'); });
+  if (t.id === 'loadSample') return confirmSheet('Replace everything on this phone with sample data?', 'Load sample', () => { snapshot('sample load'); state = C.sampleState(today()); save(); go('dash'); });
 });
 
 view.addEventListener('input', (e) => {
@@ -353,6 +379,9 @@ view.addEventListener('change', (e) => {
   if (t.id === 'fSec') { ui.sec = t.value; return render(); }
   if (t.id === 'fSt') { ui.st = t.value; return render(); }
   if (t.id === 'lOp') { ui.logOp = t.value; return render(); }
+  if (t.id === 'lPlat') { ui.logPlat = t.value; return render(); }
+  if (t.id === 'lDate') { ui.logDate = t.value; return; }
+  if (t.id === 'lCounts') { ui.logCounts = t.value; return; }
   const op = state.operators.find((o) => o.id === ui.opId);
   if (t.dataset.cert || t.dataset.certdate) {
     const p = t.dataset.cert || t.dataset.certdate;
@@ -366,7 +395,7 @@ view.addEventListener('change', (e) => {
       if (fileMode === 'roster') { const r = C.importRoster(state, text); state.sample = false; save(); go('roster'); toast(`${r.added} added, ${r.updated} updated`); return; }
       let data; try { data = JSON.parse(text); } catch (err) { return toast('That file is not a sUAS Ready backup'); }
       if (!data || !Array.isArray(data.operators)) return toast('That file is not a sUAS Ready backup');
-      confirmSheet(`Replace this phone's data with the backup (${data.operators.length} operators, ${(data.log || []).length} log entries)?`, 'Restore', () => { state = C.migrate(data); save(); go('dash'); toast('Backup restored'); });
+      confirmSheet(`Replace this phone's data with the backup (${data.operators.length} operators, ${(data.log || []).length} log entries)?`, 'Restore', () => { snapshot('restore'); state = C.migrate(data); save(); go('dash'); toast('Backup restored'); });
     });
   }
 });
@@ -379,6 +408,8 @@ view.addEventListener('submit', (e) => {
     save();
     const o = state.operators.find((x) => x.id === opId);
     const p = C.platformCurrency(o, $('lPlat').value, state.log, state.settings, today());
+    // Keep the range-day details for the next operator; clear only the operator and per-flight fields.
+    Object.assign(ui, { logOp: '', logPlat: $('lPlat').value, logDate: $('lDate').value, logEval: $('lEval').value.trim(), logCounts: $('lCounts').value });
     render(); toast(`Saved. ${opLabel(o)} ${p.platform}: ${LABEL[p.status]}${p.next ? ', next due ' + fmt(p.next) : ''}`);
   }
   if (e.target.id === 'rulesForm') {

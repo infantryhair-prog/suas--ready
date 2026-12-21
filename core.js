@@ -18,7 +18,7 @@
     cert: ['Not Certified', 'In Training', 'Certified'],
     gun: ['Not Started', 'In Progress', 'Recycle', 'Complete', 'Not Required'],
     eventType: ['Simulator', 'Live Flight'],
-    ranks: ['PV1', 'PV2', 'PFC', 'SPC', 'CPL', 'SGT', 'SSG', 'SFC', 'MSG', '1SG', 'WO1', 'CW2', '2LT', '1LT', 'CPT'],
+    ranks: ['PV1', 'PV2', 'PFC', 'SPC', 'CPL', 'SGT', 'SSG', 'SFC', 'MSG', '1SG', 'SGM', 'CSM', 'WO1', 'CW2', 'CW3', 'CW4', 'CW5', '2LT', '1LT', 'CPT', 'MAJ'],
   };
 
   // Dates are stored as local calendar days, 'YYYY-MM-DD'.
@@ -57,13 +57,19 @@
       simDue: '', liveDue: '', daysSim: null, daysLive: null, daysAny: null, status: '', next: '', daysToNext: null };
     for (const e of log) {
       if (e.opId !== op.id || e.platform !== platform || !e.counts) continue;
+      // A future-dated event (usually a typo) never counts toward currency.
+      if (dayNum(e.date) == null || dayNum(e.date) > t) continue;
       if (e.type === 'Simulator' && (!out.lastSim || e.date > out.lastSim)) out.lastSim = e.date;
       if (e.type === 'Live Flight' && (!out.lastLive || e.date > out.lastLive)) out.lastLive = e.date;
     }
     if (cert.status !== 'Certified') { out.status = 'NOT REQUIRED'; return out; }
     if (!cert.date) { out.status = 'NOT STARTED'; return out; }
-    const simBase = out.lastSim || cert.date;
-    const liveBase = out.lastLive || cert.date;
+    // Each clock starts from the later of the cert date and the last qualifying event, so an event
+    // flown before certification can't make a newly certified operator overdue. (The tracker sheet
+    // uses the last event even when it is older than the cert date.)
+    const later = (a, b) => (a && a > b ? a : b);
+    const simBase = later(out.lastSim, cert.date);
+    const liveBase = later(out.lastLive, cert.date);
     out.simDue = addDays(simBase, settings.simDays);
     out.liveDue = addDays(liveBase, settings.liveDays);
     out.daysSim = t - dayNum(simBase);
@@ -102,8 +108,11 @@
     const s = state.settings;
     return state.operators.map((op) => {
       const plats = s.platforms.map((p) => platformCurrency(op, p, state.log, s, today));
+      const status = operatorStatus(plats);
       return {
-        op, plats, status: operatorStatus(plats), gunnery: gunnerySummary(op),
+        op, plats, status, gunnery: gunnerySummary(op),
+        // Mission cert as recorded, unless the 180-day rule has calculated a loss of mission cert.
+        missionActive: op.mission === 'Licensed' && status !== 'LAPSED',
         certified: plats.filter((r) => r.certStatus === 'Certified').map((r) => r.platform),
       };
     });
@@ -119,7 +128,7 @@
         name, total: rs.length,
         buq: rs.filter((r) => r.op.buq === 'Qualified').length,
         ilt: rs.filter((r) => r.op.ilt === 'Licensed').length,
-        mission: rs.filter((r) => r.op.mission === 'Licensed').length,
+        mission: rs.filter((r) => r.missionActive).length,
         current: rs.filter((r) => r.status === 'CURRENT' || r.status === 'DUE SOON').length,
         gunnery: rs.filter((r) => r.gunnery.status === 'Complete').length,
       };
@@ -135,7 +144,8 @@
       flyable: certifiedOps.filter((r) => r.status === 'CURRENT' || r.status === 'DUE SOON').length,
       buq: count((r) => r.op.buq === 'Qualified'),
       ilt: count((r) => r.op.ilt === 'Licensed'),
-      mission: count((r) => r.op.mission === 'Licensed'),
+      mission: count((r) => r.missionActive),
+      missionLapsed: count((r) => r.op.mission === 'Licensed' && !r.missionActive),
       gunnery: count((r) => r.gunnery.status === 'Complete'),
     };
   }
@@ -333,7 +343,8 @@
     if (!tracker) throw new Error('No "Operator Tracker" sheet with an "Operator Name" column was found.');
     if (state.sample) { state.operators = []; state.log = []; state.sample = false; }
     const st = state.settings;
-    const res = { added: 0, updated: 0, events: 0, duplicates: 0, unmatched: 0, gunnery: 0 };
+    const res = { added: 0, updated: 0, events: 0, duplicates: 0, unmatched: 0, gunnery: 0, future: 0 };
+    const todayS = o.today || todayStr();
     const byKey = new Map(state.operators.filter((x) => x.srcKey).map((x) => [x.srcKey, x]));
     const nameIndex = []; // { key, last, full, op } used only during this import to scrub free text
     const re = new RegExp('^' + o.prefix.replace(/[^\w]/g, '\\$&') + '(\\d+)$');
@@ -432,6 +443,7 @@
         state.log.push({ id: state.nextId++, opId: op.id, platform, date, type, minutes, evaluator,
           counts: /^y/i.test(str(log.get(r, 'Counts for Proficiency?'))), notes: scrub(str(log.get(r, 'Mission / Event Notes'))) });
         res.events++;
+        if (date > todayS) res.future++;
       }
       state.log.sort((a, b) => (a.date < b.date ? 1 : -1));
     }
