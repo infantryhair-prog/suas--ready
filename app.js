@@ -287,7 +287,7 @@ let fileMode = 'backup';
 function render() {
   $('unitName').textContent = state.settings.unit;
   const v = $('view');
-  v.innerHTML = ui.tab === 'dash' ? viewDash() : ui.tab === 'roster' ? (ui.opId ? viewOp() : viewRoster()) : ui.tab === 'log' ? viewLog() : viewRules();
+  v.innerHTML = ui.tab === 'dash' ? viewDash() : ui.tab === 'roster' ? (ui.opId ? viewOp() : viewRoster()) : ui.tab === 'log' ? viewLog() : ui.tab === 'refs' && window.viewRefs ? window.viewRefs(esc) : viewRules();
   document.querySelectorAll('nav.tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
   saveUi();
 }
