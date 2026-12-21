@@ -272,7 +272,174 @@
     return { added, updated };
   }
 
+  /* ---------- Import from the D Co tracker workbook ---------- */
+  // Full names are read only to build the 3-letter code and a matching key. They are never stored.
+  const SUFFIX = /^(jr|sr|ii|iii|iv|v)$/i;
+  function nameParts(full) {
+    const s = String(full || '').trim();
+    if (!s) return null;
+    let last, words;
+    if (s.includes(',')) { last = s.split(',')[0]; words = s.replace(',', ' ').split(/\s+/); }
+    else {
+      words = s.replace(/[.]/g, ' ').split(/\s+/).filter((w) => w && !SUFFIX.test(w));
+      last = words[words.length - 1] || '';
+    }
+    const code = last.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3);
+    return { code, last: last.trim(), words: words.filter(Boolean) };
+  }
+  // Matching key for re-imports: a short hash of the normalized name, not the name itself.
+  function nameKey(full) {
+    const s = String(full || '').toLowerCase().replace(/[^a-z]/g, '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return s ? 'k' + h.toString(16).padStart(8, '0') : '';
+  }
+  function excelDate(v) {
+    if (v == null || v === '') return '';
+    if (typeof v === 'number') return v > 59 && v < 2958466 ? fromDayNum(Math.round(v) - 25569) : '';
+    const s = String(v).trim();
+    let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s);
+    if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
+    return '';
+  }
+  function pickList(list, v) {
+    if (v == null) return null;
+    const s = String(v).trim().toLowerCase();
+    if (!s || s === '0') return null;
+    return list.find((x) => x.toLowerCase() === s) || null;
+  }
+  function str(v) { return v == null || v === 0 ? '' : String(v).trim(); }
+  function sheetTable(sheets, wanted) {
+    const name = Object.keys(sheets).find((n) => n.toLowerCase().startsWith(wanted.toLowerCase()));
+    if (!name) return null;
+    const rows = sheets[name];
+    const hi = rows.findIndex((r) => r && r.some((c) => typeof c === 'string' && /^operator name$/i.test(c.trim())));
+    if (hi < 0) return null;
+    const col = {};
+    rows[hi].forEach((h, i) => { if (typeof h === 'string') col[h.trim().toLowerCase()] = i; });
+    const get = (r, h) => (col[h.toLowerCase()] === undefined ? null : r[col[h.toLowerCase()]] ?? null);
+    // Keep each row's sheet position: linked sheets fill names by formula, which some exports leave blank.
+    const out = [];
+    rows.forEach((r, i) => { if (i > hi && r && r.some((c) => c != null && c !== '' && c !== 0)) { r._row = i; out.push(r); } });
+    return { rows: out, get };
+  }
+
+  // sheets: { sheetName: rows } from Xlsx.readXlsx. Updates state in place and returns a summary.
+  function importTracker(state, sheets, opts) {
+    const o = Object.assign({ prefix: 'D-', start: 101 }, opts);
+    const tracker = sheetTable(sheets, 'Operator Tracker');
+    if (!tracker) throw new Error('No "Operator Tracker" sheet with an "Operator Name" column was found.');
+    if (state.sample) { state.operators = []; state.log = []; state.sample = false; }
+    const st = state.settings;
+    const res = { added: 0, updated: 0, events: 0, duplicates: 0, unmatched: 0, gunnery: 0 };
+    const byKey = new Map(state.operators.filter((x) => x.srcKey).map((x) => [x.srcKey, x]));
+    const nameIndex = []; // { key, last, full, op } used only during this import to scrub free text
+    const re = new RegExp('^' + o.prefix.replace(/[^\w]/g, '\\$&') + '(\\d+)$');
+    let next = Math.max(o.start - 1, ...state.operators.map((x) => { const m = re.exec(x.roster); return m ? +m[1] : 0; })) + 1;
+
+    const byRow = new Map();
+    for (const r of tracker.rows) {
+      const full = str(tracker.get(r, 'Operator Name'));
+      const parts = nameParts(full); const key = nameKey(full);
+      if (!parts || !key) continue;
+      let op = byKey.get(key);
+      if (!op) { op = blankOperator(state.nextId++, o.prefix + next++); op.srcKey = key; state.operators.push(op); byKey.set(key, op); res.added++; }
+      else res.updated++;
+      nameIndex.push({ full, last: parts.last, op });
+      byRow.set(r._row, op);
+      op.nick = parts.code;
+      const rank = str(tracker.get(r, 'Rank')).toUpperCase(); if (rank) op.rank = rank;
+      const sec = str(tracker.get(r, 'Section'));
+      if (sec) { op.section = sec; if (!st.sections.includes(sec)) st.sections.push(sec); }
+      const set = (field, list, h) => { const v = pickList(list, tracker.get(r, h)); if (v) op[field] = v; };
+      set('buq', LISTS.buq, 'BUQ Qualification Status');
+      set('ilt', LISTS.lic, 'ILT Status');
+      set('mission', LISTS.lic, 'Mission Certification Status');
+      const iltD = excelDate(tracker.get(r, 'ILT Complete Date')); if (iltD) op.iltDate = iltD;
+      const misD = excelDate(tracker.get(r, 'Mission Cert Date')); if (misD) op.missionDate = misD;
+      const cid = tracker.get(r, 'CID Test Grade %');
+      if (typeof cid === 'number' && cid > 0) op.cid = String(Math.round(cid <= 1 ? cid * 100 : cid));
+      else if (str(cid)) op.cid = str(cid).replace('%', '');
+      for (const p of st.platforms) {
+        const status = pickList(LISTS.cert, tracker.get(r, p + ' Cert Status'));
+        const date = excelDate(tracker.get(r, p + ' Cert Date'));
+        if (!status && !date) continue;
+        const c = op.certs[p] = op.certs[p] || { status: 'Not Certified', date: '' };
+        if (status) c.status = status;
+        if (date) c.date = date;
+      }
+      // Overall "Not Required" for gunnery marks every table that has no progress yet.
+      if (pickList(['Not Required'], tracker.get(r, 'Gunnery Qualification Status')))
+        op.gunnery.forEach((g) => { if (g.status === 'Not Started' && !g.date) g.status = 'Not Required'; });
+      op._notes = str(tracker.get(r, 'Notes'));
+    }
+
+    // Free text (notes, evaluator) may mention people by name: swap any roster name for its code.
+    const scrub = (text) => {
+      let s = String(text || '');
+      for (const n of [...nameIndex].sort((a, b) => b.full.length - a.full.length)) {
+        const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        s = s.replace(new RegExp('\\b' + esc(n.full) + '\\b', 'gi'), n.op.roster + ' (' + n.op.nick + ')');
+        if (n.last.length >= 3) s = s.replace(new RegExp('\\b' + esc(n.last) + '\\b', 'gi'), n.op.nick);
+      }
+      return s;
+    };
+    const opByName = (full) => byKey.get(nameKey(full));
+    for (const n of nameIndex) { if (n.op._notes) n.op.notes = scrub(n.op._notes); delete n.op._notes; }
+
+    const gun = sheetTable(sheets, 'Gunnery');
+    if (gun) for (const r of gun.rows) {
+      const gn = gun.get(r, 'Operator Name');
+      const op = typeof gn === 'string' && gn.trim() ? opByName(gn) : byRow.get(r._row);
+      if (!op) continue;
+      let touched = false;
+      for (let i = 0; i < 6; i++) {
+        const status = pickList(LISTS.gun, gun.get(r, `Table ${i + 1} Status`));
+        const date = excelDate(gun.get(r, `Table ${i + 1} Date`));
+        if (status) { op.gunnery[i].status = status; touched = true; }
+        if (date) { op.gunnery[i].date = date; touched = true; }
+      }
+      if (touched) res.gunnery++;
+    }
+
+    const log = sheetTable(sheets, 'Proficiency Log');
+    if (log) {
+      const seen = new Set(state.log.map((e) => [e.opId, e.date, e.platform, e.type, e.minutes].join('|')));
+      for (const r of log.rows) {
+        const op = opByName(log.get(r, 'Operator Name'));
+        const date = excelDate(log.get(r, 'Event Date'));
+        if (!date) continue;
+        if (!op) { res.unmatched++; continue; }
+        const platform = str(log.get(r, 'Platform')) || st.platforms[0];
+        if (!st.platforms.includes(platform)) st.platforms.push(platform);
+        const type = /live/i.test(str(log.get(r, 'Event Type'))) ? 'Live Flight' : 'Simulator';
+        const min = log.get(r, 'Duration (min)');
+        const minutes = typeof min === 'number' ? min : (parseFloat(min) || '');
+        const sig = [op.id, date, platform, type, minutes].join('|');
+        if (seen.has(sig)) { res.duplicates++; continue; }
+        seen.add(sig);
+        const ev = str(log.get(r, 'Evaluator / Trainer'));
+        const evOp = ev && opByName(ev.replace(new RegExp('^(' + LISTS.ranks.join('|') + ')\\s+', 'i'), ''));
+        let evaluator = evOp ? `${evOp.rank ? evOp.rank + ' ' : ''}${evOp.roster} (${evOp.nick})` : scrub(ev);
+        // An evaluator from outside the roster is cut down to rank + 3-letter code.
+        if (!evOp && evaluator && /^[A-Za-z .,'-]+$/.test(evaluator) && evaluator.trim().split(/\s+/).length > 1) {
+          const w = evaluator.trim().split(/\s+/);
+          const rk = LISTS.ranks.includes(w[0].toUpperCase()) ? w.shift().toUpperCase() + ' ' : '';
+          evaluator = rk + (nameParts(w.join(' ')) || {}).code;
+        }
+        state.log.push({ id: state.nextId++, opId: op.id, platform, date, type, minutes, evaluator,
+          counts: /^y/i.test(str(log.get(r, 'Counts for Proficiency?'))), notes: scrub(str(log.get(r, 'Mission / Event Notes'))) });
+        res.events++;
+      }
+      state.log.sort((a, b) => (a.date < b.date ? 1 : -1));
+    }
+    return res;
+  }
+
   const api = { STATUS_ORDER, DEFAULT_SETTINGS, LISTS, dayNum, todayStr, addDays, blankOperator, platformCurrency,
-    operatorStatus, gunnerySummary, evaluate, summarize, actionList, migrate, sampleState, statusCsv, logCsv, parseCsv, importRoster, csvCell };
+    operatorStatus, gunnerySummary, evaluate, summarize, actionList, migrate, sampleState, statusCsv, logCsv, parseCsv, importRoster, csvCell,
+    importTracker, nameParts, nameKey, excelDate };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

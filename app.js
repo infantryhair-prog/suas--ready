@@ -258,7 +258,12 @@ function viewRules() {
     <p class="small mute" style="margin:0">Data is stored only on this phone. Nothing is sent anywhere. Save a backup after each training event, and restore it on another phone to hand the tracker over.</p>
     <div class="btns"><button class="btn dark" id="exJson">Save backup file</button><button class="btn ghost" id="imJson">Restore backup</button></div>
     <div class="btns"><button class="btn ghost" id="exCsv">Export status CSV</button><button class="btn ghost" id="exLog">Export flight log CSV</button></div>
-    <input type="file" id="fileIn" accept=".json,.csv,application/json,text/csv" hidden>
+    <input type="file" id="fileIn" accept=".json,.csv,.xlsx,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+  </div>
+  <div class="panel">
+    <h3 style="margin-top:0">Import the D Co tracker</h3>
+    <p class="small mute" style="margin:0">Choose the tracker spreadsheet (.xlsx). Brings in every operator with their BUQ, ILT, mission cert, platform certs, gunnery tables and proficiency log. Full names stay in the spreadsheet: the app keeps only rank, a roster number (D-101 and up) and the first 3 letters of the last name, and swaps any roster names in notes for those codes. Importing again updates the same people and skips log entries already here. Filled-in spreadsheet cells overwrite what's in the app; blank cells don't.</p>
+    <div class="btns"><button class="btn" id="imTracker">Choose tracker .xlsx</button></div>
   </div>
   <div class="panel">
     <h3 style="margin-top:0">Import roster</h3>
@@ -282,6 +287,22 @@ function download(name, text, type) {
   }
 }
 let fileMode = 'backup';
+
+async function importTrackerFile(file) {
+  if (typeof DecompressionStream === 'undefined') return toast('This browser is too old to read .xlsx files. Update iOS/Chrome and try again.');
+  let sheets;
+  try { sheets = await Xlsx.readXlsx(new Uint8Array(await file.arrayBuffer())); } catch (err) { return toast('Could not read that file. Choose the tracker .xlsx.'); }
+  const preview = C.migrate(JSON.parse(JSON.stringify(state)));
+  let r;
+  try { r = C.importTracker(preview, sheets); } catch (err) { return toast(err.message); }
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const lines = [`${n(r.added, 'new operator', 'new operators')}, ${r.updated} updated`,
+    `${n(r.events, 'proficiency log entry', 'proficiency log entries')}${r.duplicates ? ` (${r.duplicates} already here, skipped)` : ''}`,
+    `${n(r.gunnery, 'operator', 'operators')} with gunnery progress`];
+  if (r.unmatched) lines.push(`${n(r.unmatched, 'log row', 'log rows')} skipped: name not on the Operator Tracker sheet`);
+  const msg = (state.sample ? 'This replaces the sample data. ' : '') + 'Import from the tracker? ' + lines.join('. ') + '.';
+  confirmSheet(msg, 'Import', () => { state = preview; save(); go('roster'); toast(`Imported ${r.added + r.updated} operators`); });
+}
 
 /* ---------- Render & events ---------- */
 function render() {
@@ -315,7 +336,9 @@ view.addEventListener('click', (e) => {
   if (t.id === 'exJson') return download(`suas-ready-backup-${today()}.json`, JSON.stringify(state, null, 1), 'application/json');
   if (t.id === 'exCsv') return download(`suas-status-${today()}.csv`, C.statusCsv(rows(), state.settings), 'text/csv');
   if (t.id === 'exLog') return download(`suas-flight-log-${today()}.csv`, C.logCsv(state), 'text/csv');
-  if (t.id === 'imJson' || t.id === 'imRoster') { fileMode = t.id === 'imJson' ? 'backup' : 'roster'; $('fileIn').value = ''; return $('fileIn').click(); }
+  if (t.id === 'imJson' || t.id === 'imRoster' || t.id === 'imTracker') {
+    fileMode = { imJson: 'backup', imRoster: 'roster', imTracker: 'tracker' }[t.id]; $('fileIn').value = ''; return $('fileIn').click();
+  }
   if (t.id === 'clearAll') return confirmSheet(state.sample ? 'Clear the sample data and start with an empty roster?' : 'Erase every operator and log entry on this phone? Save a backup first if you need one.', 'Erase', () => {
     state = C.migrate({ settings: state.settings }); save(); go('roster'); toast('Cleared');
   });
@@ -337,6 +360,7 @@ view.addEventListener('change', (e) => {
     if (t.dataset.cert) { c.status = t.value; if (c.status === 'Certified' && !c.date) c.date = today(); } else c.date = t.value;
     save(); render(); return;
   }
+  if (t.id === 'fileIn' && t.files[0] && fileMode === 'tracker') return importTrackerFile(t.files[0]);
   if (t.id === 'fileIn' && t.files[0]) {
     t.files[0].text().then((text) => {
       if (fileMode === 'roster') { const r = C.importRoster(state, text); state.sample = false; save(); go('roster'); toast(`${r.added} added, ${r.updated} updated`); return; }
