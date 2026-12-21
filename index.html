@@ -13,6 +13,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
 <script src="refs.js"></script>
+<script src="feedback.js"></script>
 <style>
 :root{color-scheme:light dark;
 --bg:light-dark(#e7e4df,#171513);--panel:light-dark(#fff,#211f1c);--ink:light-dark(#141312,#ece8e2);--mute:light-dark(#5d5952,#a39d94);
@@ -28,6 +29,7 @@ header{background:var(--bar);color:#f3efe9;padding:calc(10px + env(safe-area-ins
 header .row{display:flex;align-items:center;gap:10px;max-width:1100px;margin:auto}
 header h1{font-size:19px;margin:0;line-height:1.1;flex:1}
 header small{display:block;font-weight:400;color:#b9b2a8;font-size:13px}
+header .fb{color:#f3efe9;border:1px solid #5a554e;border-radius:9px;padding:9px 12px;font-size:14px;font-weight:700;text-decoration:none;min-height:40px;display:inline-flex;align-items:center}
 header .mark{width:30px;height:30px;flex:none}
 main{max-width:1100px;margin:auto;padding:14px 14px 30px}
 h2{font-size:28px;line-height:1.1;margin:6px 0 12px}
@@ -118,6 +120,7 @@ nav.tabs button[aria-current=page] svg{stroke:#ff6a4d}
 <header><div class="row">
 <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#c8371e"/><g stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"><path d="M14 32h36M32 22v20"/><circle cx="14" cy="32" r="6"/><circle cx="50" cy="32" r="6"/></g><rect x="26" y="27" width="12" height="10" rx="3" fill="#fff"/></svg>
 <h1>sUAS Ready<small id="unitName"></small></h1>
+<a id="feedback" class="fb" href="#">Feedback</a>
 </div></header>
 <main id="view"><p class="empty">Loading…</p></main>
 <nav class="tabs" aria-label="Sections">
