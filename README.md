@@ -5,7 +5,7 @@ Offline phone app (installable web app) for sUAS operator readiness: roster by n
 - Data lives only on the phone (browser storage). Use Rules & data > Save backup file to move or keep it.
 - Currency rules default to the D Co tracker: sim 60 days, live 90, lapse 180, due-soon 14. Change them under Rules & data.
 - Only log entries marked "counts for proficiency" reset the clocks.
-- Use roster numbers or code names. Don't enter names or IDs.
+- Identify operators by roster number plus the first 3 letters of the last name. Do not enter full names or IDs.
 
 ## Host it
 Any static HTTPS host works (GitHub Pages, Netlify). Upload every file in this folder. Open the link on a phone, then:

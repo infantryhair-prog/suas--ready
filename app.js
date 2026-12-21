@@ -48,7 +48,7 @@ function confirmSheet(text, yes, onYes) {
 
 function opts(list, cur) { return list.map((v) => `<option${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join(''); }
 function rows() { return C.evaluate(state, today()); }
-function opLabel(o) { return `${o.rank ? o.rank + ' ' : ''}${o.roster}`; }
+function opLabel(o) { return `${o.rank ? o.rank + ' ' : ''}${o.roster}${o.nick ? ' (' + o.nick + ')' : ''}`; }
 
 /* ---------- Readiness dashboard ---------- */
 function viewDash() {
@@ -60,7 +60,7 @@ function viewDash() {
   const tot = certified.length || 1;
   const acts = C.actionList(rs, 30);
   return `
-  ${state.sample ? `<p class="note">You're looking at sample data (roster numbers D-101 to D-128). Clear it under Rules &amp; data when you're ready to enter your own.</p>` : ''}
+  ${state.sample ? `<p class="note">You're looking at sample data (roster numbers D-101 to D-128, made-up name codes). Clear it under Rules &amp; data when you're ready to enter your own.</p>` : ''}
   <h2>${s.flyable} of ${s.certifiedOps} certified operators can fly today</h2>
   <div class="hero">
     <div class="panel">
@@ -99,7 +99,7 @@ function viewRoster() {
   const st = state.settings;
   let rs = rows();
   const q = ui.q.trim().toLowerCase();
-  if (q) rs = rs.filter((r) => (r.op.roster + ' ' + r.op.rank + ' ' + r.op.notes).toLowerCase().includes(q));
+  if (q) rs = rs.filter((r) => (r.op.roster + ' ' + (r.op.nick || '') + ' ' + r.op.rank + ' ' + r.op.notes).toLowerCase().includes(q));
   if (ui.sec) rs = rs.filter((r) => (r.op.section || 'Unassigned') === ui.sec);
   if (ui.st) rs = rs.filter((r) => r.status === ui.st);
   const rank = (r) => C.STATUS_ORDER.indexOf(r.status);
@@ -107,7 +107,7 @@ function viewRoster() {
   return `
   <h2>Roster</h2>
   <div class="filters">
-    <input id="q" type="search" placeholder="Search roster #" value="${esc(ui.q)}" aria-label="Search roster number">
+    <input id="q" type="search" placeholder="Search # or code" value="${esc(ui.q)}" aria-label="Search roster number or name code">
     <select id="fSec" aria-label="Section"><option value="">All sections</option>${opts(st.sections.concat('Unassigned'), ui.sec)}</select>
     <select id="fSt" aria-label="Status"><option value="">All statuses</option>${C.STATUS_ORDER.filter((x) => x !== 'NOT REQUIRED').map((x) => `<option value="${x}"${x === ui.st ? ' selected' : ''}>${LABEL[x]}</option>`).join('')}</select>
   </div>
@@ -164,8 +164,10 @@ function editOpSheet(o) {
   o = o || C.blankOperator(0, '');
   const st = state.settings;
   sheet(`<form id="opForm"><h3 style="margin-top:0">${isNew ? 'Add operator' : 'Edit ' + esc(opLabel(o))}</h3>
-    <p class="small mute" style="margin:0">Use a roster number or code name. Don't enter names, SSNs or DoD IDs.</p>
-    <div class="grid3"><div><label for="fRoster">Roster #</label><input id="fRoster" required value="${esc(o.roster)}" autocomplete="off"></div>
+    <p class="small mute" style="margin:0">Use the roster number plus the first 3 letters of the last name. Don't enter full names, SSNs or DoD IDs.</p>
+    <div class="grid2"><div><label for="fRoster">Roster #</label><input id="fRoster" required value="${esc(o.roster)}" autocomplete="off"></div>
+    <div><label for="fNick">Name code (first 3 of last name)</label><input id="fNick" value="${esc(o.nick)}" autocomplete="off" autocapitalize="characters" maxlength="3" pattern="[A-Za-z]{3}" title="3 letters" style="text-transform:uppercase"></div></div>
+    <div class="grid2">
     <div><label for="fRank">Rank</label><select id="fRank"><option value=""></option>${opts(C.LISTS.ranks, o.rank)}</select></div>
     <div><label for="fSection">Section</label><select id="fSection"><option value="">Unassigned</option>${opts(st.sections, o.section)}</select></div></div>
     <div class="grid2"><div><label for="fBuq">BUQ</label><select id="fBuq">${opts(C.LISTS.buq, o.buq)}</select></div><div><label for="fCid">CID test %</label><input id="fCid" inputmode="numeric" value="${esc(o.cid)}"></div></div>
@@ -178,7 +180,7 @@ function editOpSheet(o) {
     const roster = s.querySelector('#fRoster').value.trim();
     if (state.operators.some((x) => x.id !== o.id && x.roster.toLowerCase() === roster.toLowerCase())) { toast('That roster # is already in use.'); return; }
     if (isNew) { o.id = state.nextId++; state.operators.push(o); }
-    Object.assign(o, { roster, rank: s.querySelector('#fRank').value, section: s.querySelector('#fSection').value, buq: s.querySelector('#fBuq').value,
+    Object.assign(o, { roster, nick: s.querySelector('#fNick').value.trim().toUpperCase().slice(0, 3), rank: s.querySelector('#fRank').value, section: s.querySelector('#fSection').value, buq: s.querySelector('#fBuq').value,
       cid: s.querySelector('#fCid').value.trim(), ilt: s.querySelector('#fIlt').value, iltDate: s.querySelector('#fIltDate').value,
       mission: s.querySelector('#fMis').value, missionDate: s.querySelector('#fMisDate').value, notes: s.querySelector('#fNotes').value.trim() });
     save(); close(); ui.tab = 'roster'; ui.opId = o.id; render(); toast('Saved');
@@ -211,7 +213,7 @@ function viewLog() {
   <h2>Log a flight</h2>
   <form class="panel" id="logForm">
     <label for="lOp">Operator</label>
-    <select id="lOp" required><option value="">Choose roster #</option>${ops.map((o) => `<option value="${o.id}"${String(o.id) === String(ui.logOp) ? ' selected' : ''}>${esc(opLabel(o))}</option>`).join('')}</select>
+    <select id="lOp" required><option value="">Choose operator</option>${ops.map((o) => `<option value="${o.id}"${String(o.id) === String(ui.logOp) ? ' selected' : ''}>${esc(opLabel(o))}</option>`).join('')}</select>
     <div class="grid2"><div><label for="lPlat">Platform</label><select id="lPlat">${opts(st.platforms, certP[0])}</select></div>
     <div><label for="lDate">Date</label><input id="lDate" type="date" required value="${today()}" max="${today()}"></div></div>
     <label>Event type</label>
@@ -260,7 +262,7 @@ function viewRules() {
   </div>
   <div class="panel">
     <h3 style="margin-top:0">Import roster</h3>
-    <p class="small mute" style="margin:0">A CSV with columns Roster #, Rank, Section. Existing roster numbers are updated, new ones added. Leave names out.</p>
+    <p class="small mute" style="margin:0">A CSV with columns Roster #, Rank, Section, Name code (first 3 letters of last name). Existing roster numbers are updated, new ones added. Don't include full names.</p>
     <div class="btns"><button class="btn ghost" id="imRoster">Choose roster CSV</button></div>
   </div>
   <div class="panel">

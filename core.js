@@ -41,7 +41,7 @@
 
   function blankOperator(id, roster) {
     return {
-      id, roster: roster || '', rank: '', section: '',
+      id, roster: roster || '', nick: '', rank: '', section: '',
       buq: 'Not Started', ilt: 'Not Started', iltDate: '',
       mission: 'Not Started', missionDate: '', cid: '',
       certs: {}, gunnery: Array.from({ length: 6 }, () => ({ status: 'Not Started', date: '' })),
@@ -170,9 +170,12 @@
     let seed = 7;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     const pick = (a) => a[Math.floor(rnd() * a.length)];
+    // Made-up sample name codes (first 3 letters of a last name).
+    const NICKS = ['ABA', 'BEL', 'CAS', 'DUR', 'ELL', 'FOW', 'GAR', 'HAL', 'IVE', 'JAN', 'KEL', 'LOP', 'MAR', 'NOV', 'OKA', 'PRE', 'QUI', 'ROS', 'SAL', 'TUR', 'URI', 'VAN', 'WES', 'XAV', 'YOR', 'ZIM', 'ARN', 'BRO'];
     const ranks = ['SPC', 'SPC', 'SGT', 'SGT', 'PFC', 'SSG', 'CPL', 'SFC', '1LT'];
     for (let i = 0; i < 28; i++) {
       const op = blankOperator(st.nextId++, 'D-' + String(101 + i));
+    op.nick = NICKS[i % NICKS.length];
       op.rank = pick(ranks);
       op.section = st.settings.sections[i % 5];
       const trained = i < 22;
@@ -215,12 +218,12 @@
   }
 
   function statusCsv(rows, settings) {
-    const head = ['Roster #', 'Rank', 'Section', 'BUQ', 'ILT', 'ILT Date', 'Mission Cert', 'CID %', 'Mission Cert Date', 'Platforms Certified', 'Proficiency Status', 'Gunnery'];
+    const head = ['Roster #', 'Name Code', 'Rank', 'Section', 'BUQ', 'ILT', 'ILT Date', 'Mission Cert', 'CID %', 'Mission Cert Date', 'Platforms Certified', 'Proficiency Status', 'Gunnery'];
     for (const p of settings.platforms) head.push(p + ' Status', p + ' Last Sim', p + ' Last Live', p + ' Next Due');
     const lines = [head];
     for (const r of rows) {
       const o = r.op;
-      const line = [o.roster, o.rank, o.section, o.buq, o.ilt, o.iltDate, o.mission, o.cid, o.missionDate, r.certified.join(', '),
+      const line = [o.roster, o.nick, o.rank, o.section, o.buq, o.ilt, o.iltDate, o.mission, o.cid, o.missionDate, r.certified.join(', '),
         r.status === 'LAPSED' ? 'LAPSED - LOSS OF MISSION CERT' : r.status, r.gunnery.status];
       for (const p of r.plats) line.push(p.status, p.lastSim, p.lastLive, p.next);
       lines.push(line);
@@ -230,10 +233,10 @@
 
   function logCsv(state) {
     const byId = new Map(state.operators.map((o) => [o.id, o]));
-    const lines = [['Event Date', 'Roster #', 'Rank', 'Section', 'Platform', 'Event Type', 'Duration (min)', 'Evaluator / Trainer', 'Counts for Proficiency?', 'Notes']];
+    const lines = [['Event Date', 'Roster #', 'Name Code', 'Rank', 'Section', 'Platform', 'Event Type', 'Duration (min)', 'Evaluator / Trainer', 'Counts for Proficiency?', 'Notes']];
     for (const e of state.log) {
       const o = byId.get(e.opId) || {};
-      lines.push([e.date, o.roster, o.rank, o.section, e.platform, e.type, e.minutes, e.evaluator, e.counts ? 'Yes' : 'No', e.notes]);
+      lines.push([e.date, o.roster, o.nick, o.rank, o.section, e.platform, e.type, e.minutes, e.evaluator, e.counts ? 'Yes' : 'No', e.notes]);
     }
     return lines.map((l) => l.map(csvCell).join(',')).join('\n');
   }
@@ -253,10 +256,10 @@
     return rows.filter((r) => r.some((x) => x.trim()));
   }
 
-  // Roster import: columns Roster #, Rank, Section (header row optional).
+  // Roster import: columns Roster #, Rank, Section, Name code (header row optional).
   function importRoster(state, text) {
     const rows = parseCsv(text);
-    if (rows.length && /roster|rank|section/i.test(rows[0].join(' '))) rows.shift();
+    if (rows.length && /roster|rank|section|nick|code/i.test(rows[0].join(' '))) rows.shift();
     let added = 0, updated = 0;
     for (const r of rows) {
       const roster = (r[0] || '').trim(); if (!roster) continue;
@@ -264,6 +267,7 @@
       if (!op) { op = blankOperator(state.nextId++, roster); state.operators.push(op); added++; } else updated++;
       if (r[1] && r[1].trim()) op.rank = r[1].trim().toUpperCase();
       if (r[2] && r[2].trim()) op.section = r[2].trim();
+      if (r[3] && r[3].trim()) op.nick = r[3].trim().toUpperCase().slice(0, 3);
     }
     return { added, updated };
   }
