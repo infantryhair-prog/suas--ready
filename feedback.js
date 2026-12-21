@@ -1,6 +1,6 @@
 // Feedback link in the header. Change FEEDBACK_TO to send feedback somewhere else.
-window.FEEDBACK_TO = 'robert.t.robinson40.mil@army.mil';
-window.APP_VERSION = 'v5';
+window.FEEDBACK_TO = 'infantryhair@gmail.com';
+window.APP_VERSION = 'v6';
 window.APP_OWNER = 'CPT Travis Robinson';
 document.addEventListener('DOMContentLoaded', () => {
   const links = document.querySelectorAll('.feedback-link');
